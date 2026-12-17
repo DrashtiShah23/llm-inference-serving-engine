@@ -20,3 +20,15 @@ class PagedKVCache:
     def bytes(self):
         scales = self.k_scale.nbytes + self.v_scale.nbytes if self.quantize else 0
         return self.k.nbytes + self.v.nbytes + scales
+
+    def write(self, layer, slots, k, v):
+        """slots: [n]. k, v: [n, kv_heads, head_dim]."""
+        page, offset = slots // self.page_size, slots % self.page_size
+        if self.quantize:
+            for x, pool, scales in ((k, self.k, self.k_scale), (v, self.v, self.v_scale)):
+                scale = x.abs().amax(-1, keepdim=True).clamp_min(1e-8) / 127
+                scales[layer, page, :, offset] = scale
+                pool[layer, page, :, offset] = (x / scale).round().to(torch.int8)
+        else:
+            self.k[layer, page, :, offset] = k
+            self.v[layer, page, :, offset] = v
