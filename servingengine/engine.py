@@ -174,3 +174,48 @@ class Engine:
         self.metrics.steps.append(Step(start, self.clock() - start, prompt, sum(n == 1 for _, n in plan), len(plan),
                                        len(self.waiting), used, self.stats["preemptions"] - preempted))
         return True
+
+    def _forward(self, plan):
+        bs, device = self.block_size, self.device
+        cached, counts = (torch.tensor(x) for x in zip(*[(r.cached, n) for r, n in plan]))
+        new, total = int(counts.max()), int((cached + counts).max())
+        valid = torch.arange(new) < counts[:, None]
+        tokens = torch.zeros(len(plan), new, dtype=torch.long)
+        tokens[valid] = torch.tensor([t for r, n in plan for t in r.tokens[r.cached:r.cached + n]])
+        # Padding rows get position 0, so they attend to one key and softmax stays finite.
+        positions = (cached[:, None] + torch.arange(new)) * valid
+        pages = torch.nn.utils.rnn.pad_sequence([torch.tensor(r.blocks) for r, _ in plan], batch_first=True)
+        tokens, positions, pages, valid = (t.to(device) for t in (tokens, positions, pages, valid))
+
+        slots = (pages[:, :, None] * bs + torch.arange(bs, device=device)).flatten(1)[:, :total]
+        mask = (torch.arange(total, device=device) <= positions[:, :, None])[:, None]
+        target = slots.gather(1, positions)[valid]
+
+        decoding = self.attention is not None and new == 1
+        if decoding:
+            k_len, table = (cached + 1).to(device, torch.int32), pages.int()
+
+        def attend(layer, q, k, v):
+            self.cache.write(layer, target, k.transpose(1, 2)[valid], v.transpose(1, 2)[valid])
+            if decoding:  # one query per request: run on the pages themselves
+                return self.attention(q, self.cache.k[layer], self.cache.v[layer], k_len, table)
+            return grouped_attention(q, *self.cache.read(layer, slots), mask)
+
+        hidden = self.model(tokens, positions, attend)
+        last = hidden[torch.arange(len(plan), device=device), counts.to(device) - 1]
+        choice = self.model.logits(last).argmax(-1).tolist()
+
+        now = self.clock()
+        for (r, n), token in zip(plan, choice):
+            if r.cached < len(r.prompt):
+                self.stats["prompt_tokens_run"] += min(n, len(r.prompt) - r.cached)
+            r.cached += n
+            if self.prefix_cache:
+                self._reseal(r)
+            if r.cached == len(r.tokens):  # the whole sequence has been read, so this is a new token
+                r.output.append(token)
+                self.metrics.requests[r.id].tokens.append(now)
+                if r.done:
+                    self._free(r)
+                    self.running.remove(r)
+                    self.finished[r.id] = r
