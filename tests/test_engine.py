@@ -68,3 +68,8 @@ def test_int8_cache_does_not_depend_on_the_batch(model):
 def test_int8_cache_is_smaller(model):
     full, small = Engine(model), Engine(model, quantize=True)
     assert small.cache.bytes() < 0.35 * full.cache.bytes()
+
+
+def test_impossible_request_is_rejected(model):
+    with pytest.raises(ValueError):
+        Engine(model, num_blocks=2, block_size=4).add([1] * 8, 4)
