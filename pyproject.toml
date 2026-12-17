@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "servingengine"
+version = "0.1.0"
+description = "LLM serving with a paged KV cache and continuous batching"
+requires-python = ">=3.10"
+dependencies = ["torch", "pybind11", "safetensors"]
+
+[project.optional-dependencies]
+kernel = ["attnkernel @ git+https://github.com/DrashtiShah23/gpu-attention-kernel"]
+test = ["pytest", "transformers"]
+
+[tool.setuptools]
+packages = ["servingengine"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = [".", "tests", "bench"]
