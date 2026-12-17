@@ -38,3 +38,26 @@ def grouped_attention(q, k, v, mask):
     """PyTorch attention where several query heads share one key and value head."""
     repeat = q.shape[1] // k.shape[1]
     return F.scaled_dot_product_attention(q, k.repeat_interleave(repeat, 1), v.repeat_interleave(repeat, 1), attn_mask=mask)
+
+
+class Layer(nn.Module):
+    def __init__(self, c: Config):
+        super().__init__()
+        self.c = c
+        self.norm1, self.norm2 = nn.RMSNorm(c.dim, eps=c.eps), nn.RMSNorm(c.dim, eps=c.eps)
+        self.q = nn.Linear(c.dim, c.heads * c.head_dim, bias=c.qkv_bias)
+        self.kv = nn.Linear(c.dim, 2 * c.kv_heads * c.head_dim, bias=c.qkv_bias)
+        self.o = nn.Linear(c.heads * c.head_dim, c.dim, bias=False)
+        self.up = nn.Linear(c.dim, 2 * c.hidden, bias=False)
+        self.down = nn.Linear(c.hidden, c.dim, bias=False)
+
+    def forward(self, x, positions, attend):
+        """`attend(q, k, v)` stores the new keys and values and returns the attention output."""
+        c, (b, n, _) = self.c, x.shape
+        h = self.norm1(x)
+        q = rotary(self.q(h).view(b, n, c.heads, -1).transpose(1, 2), positions, c.theta)
+        k, v = self.kv(h).view(b, n, 2 * c.kv_heads, -1).transpose(1, 2).chunk(2, 1)
+        y = attend(q, rotary(k, positions, c.theta), v)
+        x = x + self.o(y.transpose(1, 2).reshape(b, n, -1))
+        gate, up = self.up(self.norm2(x)).chunk(2, -1)
+        return x + self.down(F.silu(gate) * up)
