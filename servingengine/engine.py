@@ -103,3 +103,10 @@ class Engine:
         for b in reversed(r.blocks):  # the tail goes first, so shared prefixes survive longest
             self.blocks.release(b)
         r.blocks, r.cached, r.sealed, r.last_hash = [], 0, 0, 0
+
+    def _preempt(self, r):
+        self._free(r)
+        self.running.remove(r)
+        self.waiting.appendleft(r)
+        self.stats["preemptions"] += 1
+        self.metrics.requests[r.id].preemptions += 1
