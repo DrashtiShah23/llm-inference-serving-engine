@@ -43,3 +43,12 @@ def test_output_survives_preemption(model, seed):
 
 def test_long_prompts_are_split_across_steps(model):
     check(model, workload(6, 1, longest=90), num_blocks=256, block_size=8, max_tokens_per_step=16)
+
+
+def test_shared_prefix_is_computed_once(model):
+    requests = workload(12, 2, shared=48, longest=8)
+    on = check(model, requests, num_blocks=256, block_size=8, max_batch=4)
+    off = check(model, requests, num_blocks=256, block_size=8, max_batch=4, prefix_cache=False)
+    assert on.stats["prompt_tokens_reused"] >= 8 * 48
+    assert off.stats["prompt_tokens_reused"] == 0
+    assert on.stats["prompt_tokens_run"] < off.stats["prompt_tokens_run"]
