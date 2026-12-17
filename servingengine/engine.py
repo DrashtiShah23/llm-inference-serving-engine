@@ -157,3 +157,20 @@ class Engine:
         r.sealed += 1
 
     # Execution
+
+    @torch.inference_mode()
+    def step(self):
+        start, preempted = self.clock(), self.stats["preemptions"]
+        plan = self._schedule()
+        if not plan:
+            return False
+        used = self.num_blocks - self.blocks.num_free
+        prompt = sum(n for _, n in plan if n > 1)
+        self.stats["steps"] += 1
+        self.stats["peak_blocks"] = max(self.stats["peak_blocks"], used)
+        for batch in ([p for p in plan if p[1] > 1], [p for p in plan if p[1] == 1]):
+            if batch:
+                self._forward(batch)
+        self.metrics.steps.append(Step(start, self.clock() - start, prompt, sum(n == 1 for _, n in plan), len(plan),
+                                       len(self.waiting), used, self.stats["preemptions"] - preempted))
+        return True
