@@ -31,3 +31,62 @@ class Request:
     @property
     def done(self):
         return len(self.output) >= self.max_new or (self.eos is not None and self.output[-1:] == [self.eos])
+
+
+class Engine:
+    """Call add() for each request, then step() until it returns no work, or run().
+
+    Every step the scheduler:
+      1. gives each running request the blocks its next tokens need, preempting the newest request when
+         the pool is empty,
+      2. admits waiting requests while blocks, batch slots, and the token budget allow,
+      3. runs the model: one batch for prompt chunks and one for single token decoding. Mixing them would
+         pad every decoding row to the length of the longest prompt chunk.
+    A preempted request gives up its blocks and later recomputes them, starting from any prefix that is
+    still cached. Greedy decoding makes the recomputed output identical.
+    """
+
+    def __init__(self, model, num_blocks=256, block_size=16, max_batch=16, max_tokens_per_step=256,
+                 prefix_cache=True, quantize=False, attention="torch",
+                 clock=time.perf_counter):
+        """attention="kernel" decodes with the paged CUDA kernel from the gpu-attention-kernel repository.
+
+        It reads keys and values straight from the cache pages. The default copies them into one tensor
+        per request first, at every layer of every step.
+        """
+        if attention not in ("torch", "kernel"):
+            raise ValueError(f"unknown attention backend {attention!r}")
+        if attention == "kernel" and quantize:
+            raise ValueError("the attention kernel does not read INT8 pages")
+        self.attention = None
+        if attention == "kernel":
+            from attnkernel.op import attention as kernel
+
+            self.attention = kernel
+        self.model, self.block_size = model, block_size
+        self.max_batch, self.max_tokens = max_batch, max_tokens_per_step
+        self.num_blocks, self.prefix_cache = num_blocks, prefix_cache
+        self.blocks = BlockManager(num_blocks, block_size)
+        weights = next(model.parameters())
+        self.device = weights.device
+        self.cache = PagedKVCache(model.c, num_blocks, block_size, weights.dtype, weights.device, quantize)
+        self.waiting, self.running, self.finished = deque(), [], {}
+        self.ids = itertools.count()
+        self.clock, self.metrics = clock, Metrics(num_blocks)
+        self.stats = {"steps": 0, "prompt_tokens_run": 0, "prompt_tokens_reused": 0, "preemptions": 0, "peak_blocks": 0}
+
+    def add(self, prompt, max_new, eos=None):
+        need = -(-(len(prompt) + max_new) // self.block_size)
+        if not prompt or max_new < 1 or need > self.num_blocks:
+            raise ValueError("request is empty or can never fit in the cache")
+        r = Request(next(self.ids), list(prompt), max_new, eos)
+        self.waiting.append(r)
+        self.metrics.requests[r.id] = Timeline(self.clock())
+        return r.id
+
+    def run(self):
+        while self.waiting or self.running:
+            self.step()
+        return {i: r.output for i, r in self.finished.items()}
+
+    # Scheduling
