@@ -52,3 +52,19 @@ def test_shared_prefix_is_computed_once(model):
     assert on.stats["prompt_tokens_reused"] >= 8 * 48
     assert off.stats["prompt_tokens_reused"] == 0
     assert on.stats["prompt_tokens_run"] < off.stats["prompt_tokens_run"]
+
+
+def test_int8_cache_does_not_depend_on_the_batch(model):
+    requests = workload(12, 3)
+    together = Engine(model, num_blocks=256, quantize=True, prefix_cache=False)
+    ids = [together.add(p, m) for p, m in requests]
+    out = together.run()
+    for i, (p, m) in zip(ids, requests):
+        alone = Engine(model, num_blocks=256, quantize=True, prefix_cache=False)
+        one = alone.add(p, m)
+        assert alone.run()[one] == out[i]
+
+
+def test_int8_cache_is_smaller(model):
+    full, small = Engine(model), Engine(model, quantize=True)
+    assert small.cache.bytes() < 0.35 * full.cache.bytes()
