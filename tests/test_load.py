@@ -38,3 +38,22 @@ def test_logits_match(checkpoint):
         hidden = model(tokens, torch.arange(50)[None], lambda i, q, k, v: grouped_attention(q, k, v, mask))
         ours = model.logits(hidden)
         torch.testing.assert_close(ours, reference(tokens).logits, rtol=1e-4, atol=1e-5)
+
+
+def test_batched_serving_matches_generate(checkpoint):
+    reference, path = checkpoint
+    rng = random.Random(0)
+    engine, want = Engine(load(path), num_blocks=64, block_size=8, max_batch=4), {}
+    for _ in range(8):
+        prompt = [rng.randrange(199) for _ in range(rng.randint(2, 40))]
+        ids = torch.tensor([prompt])
+        # Without an explicit mask, generate() hides prompt tokens that happen to equal the padding token.
+        out = reference.generate(ids, attention_mask=torch.ones_like(ids), max_new_tokens=20, do_sample=False, eos_token_id=None, pad_token_id=0)
+        want[engine.add(prompt, 20)] = out[0, len(prompt):].tolist()
+    assert engine.run() == want
+
+
+def test_unsupported_models_are_rejected(tmp_path):
+    (tmp_path / "config.json").write_text(json.dumps({"model_type": "gpt2"}))
+    with pytest.raises(ValueError):
+        load(tmp_path)
