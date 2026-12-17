@@ -80,3 +80,17 @@ class Model(nn.Module):
 
     def logits(self, hidden):
         return hidden @ self.embed.weight.T if self.head is None else self.head(hidden)
+
+
+@torch.inference_mode()
+def generate_alone(model, prompt, max_new, eos=None):
+    """Reference implementation: one request, full recomputation at every step, no cache."""
+    tokens = list(prompt)
+    for _ in range(max_new):
+        n = len(tokens)
+        mask = torch.ones(1, 1, n, n, dtype=torch.bool).tril()
+        hidden = model(torch.tensor([tokens]), torch.arange(n)[None], lambda i, q, k, v: grouped_attention(q, k, v, mask))
+        tokens.append(int(model.logits(hidden[0, -1]).argmax()))
+        if tokens[-1] == eos:
+            break
+    return tokens[len(prompt):]
