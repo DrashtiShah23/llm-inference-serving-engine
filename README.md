@@ -37,3 +37,36 @@ python -m servingengine path/to/SmolLM2-135M-Instruct "The capital of France is"
 | Real weights on a GPU | **Not run yet.** `notebooks/gpu_validation.ipynb` does it in Colab |
 
 Greedy decoding only. There is no HTTP server.
+
+## Results
+
+All numbers are from 2 CPU cores with a small random model. They show how scheduling behaves, not GPU speed.
+
+**Against static batching.** 64 requests, shared 64 token system prompt, long tailed output lengths, batch 16. Three runs:
+
+| | Tokens/s | Steps | Prompt tokens run | Cache pool |
+| --- | --- | --- | --- | --- |
+| Static batching | 929, 902, 960 | 550 | 7,065 | 32 MB |
+| Continuous batching | 1104, 1194, 1162 | 253 | 7,065 | 32 MB |
+| + prefix reuse | 1232, 1284, 1309 | 252 | 3,161 | 32 MB |
+| + INT8 cache | 999, 1065, 1111 | 252 | 3,161 | 9 MB |
+
+Reserving space for the longest request in all 16 slots would take 272 pages. Paging with prefix reuse peaked at 110.
+
+**Under load** (`bench/load.py`). 256 pages of 16 tokens, 32 requests. TTFT is time to first token, ITL is the time between tokens.
+
+| Prompt | Clients | Tokens/s | TTFT p50 / p99 ms | ITL p50 / p99 ms | Cache mean / peak | Preempted |
+| --- | --- | --- | --- | --- | --- | --- |
+| 32 | 1 | 394 | 5 / 7 | 2.4 / 4.0 | 1% / 2% | 0 |
+| 32 | 16 | 1602 | 12 / 38 | 6.9 / 19 | 18% / 24% | 0 |
+| 128 | 16 | 955 | 43 / 202 | 8.1 / 31 | 42% / 60% | 0 |
+| 384 | 4 | 391 | 37 / 123 | 6.0 / 27 | 38% / 42% | 0 |
+| 384 | 16 | 410 | 495 / 972 | 10.2 / 40 | 79% / 100% | 8 |
+
+With 384 token prompts, going from 4 to 16 clients adds 5% throughput and makes the median first token 13 times slower. The cache is full, so requests queue and 8 are preempted. More clients help only while pages are free.
+
+## Next
+
+1. Run the notebook on a GPU and record time to first token and latency with real weights.
+2. Use the kernel for prompt chunks as well. It needs a query offset in its causal mask.
+3. Add sampling and an HTTP endpoint with streaming.
