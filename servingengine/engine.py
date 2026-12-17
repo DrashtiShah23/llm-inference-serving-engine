@@ -110,3 +110,38 @@ class Engine:
         self.waiting.appendleft(r)
         self.stats["preemptions"] += 1
         self.metrics.requests[r.id].preemptions += 1
+
+    def _schedule(self):
+        plan, budget = [], self.max_tokens
+        for r in list(self.running):
+            if r not in self.running:
+                continue  # preempted while making room for an older request
+            n = min(len(r.tokens) - r.cached, budget)
+            if n == 0:
+                continue
+            while not self._grow(r, r.cached + n):
+                victim = self.running[-1]
+                self._preempt(victim)
+                if victim is r:
+                    break
+            if r in self.running:
+                plan.append((r, n))
+                budget -= n
+        while self.waiting and len(self.running) < self.max_batch and budget > 0:
+            r = self.waiting[0]
+            if self.prefix_cache and not r.blocks:
+                r.blocks = self.blocks.match_prefix(r.tokens)
+                r.cached = len(r.blocks) * self.block_size
+            n = min(len(r.tokens) - r.cached, budget)
+            # Keep one spare block per running request, so admission does not cause a preemption at once.
+            need = -(-(r.cached + n) // self.block_size) - len(r.blocks)
+            if need + len(self.running) > self.blocks.num_free and self.running or not self._grow(r, r.cached + n):
+                self._free(r)
+                break
+            self.waiting.popleft()
+            self.running.append(r)
+            self.stats["prompt_tokens_reused"] += r.cached
+            plan.append((r, n))
+            budget -= n
+            self._reseal(r)
+        return plan
