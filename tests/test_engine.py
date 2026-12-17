@@ -33,3 +33,9 @@ def check(model, requests, **kw):
 @pytest.mark.parametrize("block_size", [4, 16])
 def test_batched_output_equals_running_alone(model, seed, block_size):
     check(model, workload(20, seed), num_blocks=1024 // block_size * 2, block_size=block_size, max_batch=8)
+
+
+@pytest.mark.parametrize("seed", range(4))
+def test_output_survives_preemption(model, seed):
+    engine = check(model, workload(16, seed), num_blocks=26, block_size=4, max_batch=8)
+    assert engine.stats["preemptions"] > 0
