@@ -1,0 +1,35 @@
+import random
+
+import pytest
+import torch
+
+from servingengine.engine import Engine
+from servingengine.model import Config, Model, generate_alone
+
+
+@pytest.fixture(scope="module")
+def model():
+    torch.manual_seed(0)
+    return Model(Config(dim=64, layers=2, heads=4, kv_heads=2, hidden=128, vocab=97)).eval()
+
+
+def workload(n, seed, shared=0, longest=60):
+    rng = random.Random(seed)
+    prefix = [rng.randrange(97) for _ in range(shared)]
+    return [(prefix + [rng.randrange(97) for _ in range(rng.randint(1, longest))], rng.randint(1, 30)) for _ in range(n)]
+
+
+def check(model, requests, **kw):
+    engine = Engine(model, **kw)
+    ids = [engine.add(p, m) for p, m in requests]
+    out = engine.run()
+    for i, (p, m) in zip(ids, requests):
+        assert out[i] == generate_alone(model, p, m)
+    assert engine.blocks.num_free == engine.num_blocks, "blocks leaked"
+    return engine
+
+
+@pytest.mark.parametrize("seed", range(4))
+@pytest.mark.parametrize("block_size", [4, 16])
+def test_batched_output_equals_running_alone(model, seed, block_size):
+    check(model, workload(20, seed), num_blocks=1024 // block_size * 2, block_size=block_size, max_batch=8)
