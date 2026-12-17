@@ -31,3 +31,29 @@ def read_config(path: Path) -> Config:
                   kv_heads=c.get("num_key_value_heads") or heads, hidden=c["intermediate_size"],
                   theta=rope.get("rope_theta", c.get("rope_theta", 10000.0)), eps=c["rms_norm_eps"],
                   qkv_bias=kind == "qwen2", tied=c.get("tie_word_embeddings", False))
+
+
+def load(path, dtype=torch.float32, device="cpu") -> Model:
+    path = Path(path)
+    config = read_config(path)
+    files = sorted(path.glob("*.safetensors"))
+    if not files:
+        raise FileNotFoundError(f"no safetensors files in {path}")
+    saved = {}
+    for f in files:
+        saved.update(load_file(f))
+    weights = {"embed.weight": saved["model.embed_tokens.weight"], "norm.weight": saved["model.norm.weight"]}
+    if not config.tied:
+        weights["head.weight"] = saved["lm_head.weight"]
+    for i in range(config.layers):
+        prefix = f"model.layers.{i}."
+        for theirs, ours in NAMES.items():
+            if prefix + theirs in saved:
+                weights[f"layers.{i}.{ours}"] = saved[prefix + theirs]
+        for ours, parts in JOINED.items():
+            if prefix + parts[0] in saved:
+                weights[f"layers.{i}.{ours}"] = torch.cat([saved[prefix + p] for p in parts])
+    with torch.device("meta"):
+        model = Model(config)
+    model.load_state_dict(weights, strict=True, assign=True)
+    return model.to(device=device, dtype=dtype).eval()
