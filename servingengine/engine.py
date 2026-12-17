@@ -145,3 +145,15 @@ class Engine:
             budget -= n
             self._reseal(r)
         return plan
+
+    def _reseal(self, r):
+        """Recover the hash chain of the blocks that came from the prefix cache."""
+        while (r.sealed + 1) * self.block_size <= r.cached:
+            self._seal_next(r)
+
+    def _seal_next(self, r):
+        start = r.sealed * self.block_size
+        r.last_hash = self.blocks.seal(r.blocks[r.sealed], r.last_hash, r.tokens[start:start + self.block_size])
+        r.sealed += 1
+
+    # Execution
