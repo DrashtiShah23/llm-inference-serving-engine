@@ -90,3 +90,16 @@ class Engine:
         return {i: r.output for i, r in self.finished.items()}
 
     # Scheduling
+
+    def _grow(self, r, upto):
+        """Give r enough blocks for `upto` tokens. All or nothing."""
+        need = -(-upto // self.block_size) - len(r.blocks)
+        if need > self.blocks.num_free:
+            return False
+        r.blocks += [self.blocks.allocate() for _ in range(need)]
+        return True
+
+    def _free(self, r):
+        for b in reversed(r.blocks):  # the tail goes first, so shared prefixes survive longest
+            self.blocks.release(b)
+        r.blocks, r.cached, r.sealed, r.last_hash = [], 0, 0, 0
