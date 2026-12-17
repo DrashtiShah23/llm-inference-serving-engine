@@ -61,3 +61,22 @@ class Layer(nn.Module):
         x = x + self.o(y.transpose(1, 2).reshape(b, n, -1))
         gate, up = self.up(self.norm2(x)).chunk(2, -1)
         return x + self.down(F.silu(gate) * up)
+
+
+class Model(nn.Module):
+    def __init__(self, c: Config):
+        super().__init__()
+        self.c = c
+        self.embed = nn.Embedding(c.vocab, c.dim)
+        self.layers = nn.ModuleList(Layer(c) for _ in range(c.layers))
+        self.norm = nn.RMSNorm(c.dim, eps=c.eps)
+        self.head = None if c.tied else nn.Linear(c.dim, c.vocab, bias=False)
+
+    def forward(self, tokens, positions, attend):
+        x = self.embed(tokens)
+        for i, layer in enumerate(self.layers):
+            x = layer(x, positions, lambda q, k, v, i=i: attend(i, q, k, v))
+        return self.norm(x)
+
+    def logits(self, hidden):
+        return hidden @ self.embed.weight.T if self.head is None else self.head(hidden)
