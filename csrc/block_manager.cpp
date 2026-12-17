@@ -103,3 +103,14 @@ class BlockManager {
   std::list<int> free_;
   std::unordered_map<uint64_t, int> cached_;
 };
+
+PYBIND11_MODULE(_blocks, m) {
+  py::class_<BlockManager>(m, "BlockManager")
+      .def(py::init<int, int>(), py::arg("num_blocks"), py::arg("block_size"))
+      .def_property_readonly("num_free", &BlockManager::num_free)
+      .def("ref_count", &BlockManager::ref_count)
+      .def("allocate", &BlockManager::allocate)
+      .def("release", &BlockManager::release)
+      .def("match_prefix", &BlockManager::match_prefix)
+      .def("seal", &BlockManager::seal);
+}
