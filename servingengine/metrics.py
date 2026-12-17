@@ -24,3 +24,14 @@ class Timeline:
     arrived: float
     tokens: list[float] = field(default_factory=list)
     preemptions: int = 0
+
+
+def percentile(values, p):
+    """Linear interpolation between the closest ranks. None if there are no values."""
+    if not values:
+        return None
+    ordered = sorted(values)
+    at = (len(ordered) - 1) * p / 100
+    low = int(at)
+    high = min(low + 1, len(ordered) - 1)
+    return ordered[low] + (ordered[high] - ordered[low]) * (at - low)
