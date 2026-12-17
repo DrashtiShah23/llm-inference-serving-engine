@@ -32,3 +32,11 @@ class PagedKVCache:
         else:
             self.k[layer, page, :, offset] = k
             self.v[layer, page, :, offset] = v
+
+    def read(self, layer, slots):
+        """slots: [batch, len]. Returns keys and values shaped [batch, kv_heads, len, head_dim]."""
+        page, offset = slots // self.page_size, slots % self.page_size
+        k, v = self.k[layer, page, :, offset], self.v[layer, page, :, offset]
+        if self.quantize:
+            k, v = k * self.k_scale[layer, page, :, offset], v * self.v_scale[layer, page, :, offset]
+        return k.transpose(1, 2), v.transpose(1, 2)
